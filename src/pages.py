@@ -343,12 +343,111 @@ def _load_fii_dii_archive():
     return frame.dropna(subset=["Date"])
 
 
+def _load_chartmine_fii_dii_history():
+    """Load the public daily history table; source figures are NSE provisional data compiled by ChartMine."""
+    from io import StringIO
+    from urllib.parse import urlparse
+
+    url = "https://chartmine.ai/fii-dii-data/"
+    response = requests.get(
+        url,
+        timeout=25,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; IndiaSmartMoneyPro/1.0)"},
+    )
+    response.raise_for_status()
+    tables = pd.read_html(StringIO(response.text))
+    if not tables:
+        raise ValueError("ChartMine history page did not expose a readable HTML table.")
+
+    def norm(value):
+        return "".join(ch for ch in str(value).lower() if ch.isalnum())
+
+    def find_column(columns, tokens):
+        for column in columns:
+            key = norm(column)
+            if all(token in key for token in tokens):
+                return column
+        return None
+
+    for table in tables:
+        table.columns = [
+            " ".join(str(c) if not isinstance(c, tuple) else " ".join(map(str, c)) for c in [col]).strip()
+            for col in table.columns
+        ]
+        date_col = next((c for c in table.columns if "date" in norm(c)), None)
+        if date_col is None:
+            continue
+
+        # Wide history layout: one row per session with separate FII and DII columns.
+        fii_net = find_column(table.columns, ["fii", "net"])
+        dii_net = find_column(table.columns, ["dii", "net"])
+        if fii_net and dii_net:
+            fii_buy = find_column(table.columns, ["fii", "buy"])
+            fii_sell = find_column(table.columns, ["fii", "sell"])
+            dii_buy = find_column(table.columns, ["dii", "buy"])
+            dii_sell = find_column(table.columns, ["dii", "sell"])
+            rows = []
+            for _, row in table.iterrows():
+                parsed_date = pd.to_datetime(row[date_col], errors="coerce")
+                if pd.isna(parsed_date):
+                    continue
+                for group, buy_col, sell_col, net_col in [
+                    ("FII / FPI", fii_buy, fii_sell, fii_net),
+                    ("DII", dii_buy, dii_sell, dii_net),
+                ]:
+                    rows.append({
+                        "Date": parsed_date,
+                        "Category": group,
+                        "Buy (₹ Cr)": pd.to_numeric(row[buy_col], errors="coerce") if buy_col else pd.NA,
+                        "Sell (₹ Cr)": pd.to_numeric(row[sell_col], errors="coerce") if sell_col else pd.NA,
+                        "Net (₹ Cr)": pd.to_numeric(row[net_col], errors="coerce"),
+                        "Source": "NSE provisional · compiled by ChartMine",
+                    })
+            frame = pd.DataFrame(rows).dropna(subset=["Date", "Net (₹ Cr)"])
+            if not frame.empty:
+                return frame
+
+        # Long history layout: one row per date/category.
+        category_col = next(
+            (c for c in table.columns if norm(c) in {"category", "participant", "investorcategory", "group"}),
+            None,
+        )
+        net_col = next(
+            (c for c in table.columns if "net" in norm(c) and ("fii" not in norm(c) and "dii" not in norm(c))),
+            None,
+        )
+        if category_col and net_col:
+            rows = []
+            buy_col = next((c for c in table.columns if "buy" in norm(c)), None)
+            sell_col = next((c for c in table.columns if "sell" in norm(c)), None)
+            for _, row in table.iterrows():
+                category = str(row[category_col]).upper()
+                if "FII" not in category and "FPI" not in category and "DII" not in category:
+                    continue
+                parsed_date = pd.to_datetime(row[date_col], errors="coerce")
+                if pd.isna(parsed_date):
+                    continue
+                rows.append({
+                    "Date": parsed_date,
+                    "Category": "FII / FPI" if ("FII" in category or "FPI" in category) else "DII",
+                    "Buy (₹ Cr)": pd.to_numeric(row[buy_col], errors="coerce") if buy_col else pd.NA,
+                    "Sell (₹ Cr)": pd.to_numeric(row[sell_col], errors="coerce") if sell_col else pd.NA,
+                    "Net (₹ Cr)": pd.to_numeric(row[net_col], errors="coerce"),
+                    "Source": "NSE provisional · compiled by ChartMine",
+                })
+            frame = pd.DataFrame(rows).dropna(subset=["Date", "Net (₹ Cr)"])
+            if not frame.empty:
+                return frame
+
+    raise ValueError("Could not identify date-wise FII/DII columns on the ChartMine history page.")
+
+
 def institutional_page():
     st.header("🏦 FII / DII History")
     st.caption("Automatic NSE cash-market FII/FPI and DII daily flows. Values are ₹ crore.")
     st.markdown("[Official NSE FII/DII report](https://www.nseindia.com/reports/fii-dii) · [NSE reports archive](https://www.nseindia.com/all-reports)")
 
-    st.info("The NSE live endpoint provides the latest session only. GitHub Actions archives each daily snapshot from now onward; older dates cannot be backfilled from this endpoint.")
+    st.info("Historical daily figures are loaded from a public NSE-data compilation (ChartMine) where available, with your GitHub archive and the latest NSE snapshot used as additional sources. NSE's live API itself returns only the latest session.")
 
     refresh_col, archive_col = st.columns([1, 2])
     with refresh_col:
@@ -371,6 +470,14 @@ def institutional_page():
         st.warning(f"Could not load GitHub history archive yet: {e}")
 
     frames = []
+    # Historical backfill source: public daily table compiled from NSE provisional releases.
+    # Keep the GitHub archive and latest NSE snapshot as additional sources/fallbacks.
+    try:
+        chartmine_history = _load_chartmine_fii_dii_history()
+        if not chartmine_history.empty:
+            frames.append(chartmine_history)
+    except Exception as exc:
+        st.caption(f"External historical backfill unavailable right now: {exc}")
     if not archive.empty:
         frames.append(archive)
     live = st.session_state.get("fii_dii_live_latest")
