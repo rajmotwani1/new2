@@ -43,10 +43,17 @@ def _upstox_get(path, token, params=None):
         except Exception:
             detail = response.text[:300]
         raise RuntimeError(f"Upstox HTTP {response.status_code}: {detail}")
-    payload = response.json()
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RuntimeError("Upstox returned a non-JSON response.") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"Upstox returned an unexpected response type: {type(payload).__name__}.")
     if payload.get("status") == "error":
         raise RuntimeError(str(payload))
-    return payload.get("data", [])
+    data = payload.get("data")
+    # Some Upstox responses can contain data=null instead of an empty list.
+    return data if data is not None else []
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -116,34 +123,69 @@ def _fetch_futures_quote(token, index_name):
         "records": 30,
     }
     instruments = _upstox_get("/v2/instruments/search", token, query)
+    if isinstance(instruments, dict):
+        instruments = instruments.get("instruments") or instruments.get("data") or []
+    if not isinstance(instruments, list):
+        raise RuntimeError(
+            f"Upstox instrument search returned {type(instruments).__name__}, not a list."
+        )
+
     target_key = INDICES[index_name]
-    candidates = [
-        x for x in instruments
-        if x.get("instrument_type") == "FUT"
-        and (x.get("underlying_key") == target_key or x.get("underlying_symbol", "").upper() == INDEX_SEARCH[index_name])
-    ]
+    target_symbol = INDEX_SEARCH[index_name].upper()
+    candidates = []
+    for item in instruments:
+        if not isinstance(item, dict):
+            continue
+        underlying_key = str(item.get("underlying_key") or "")
+        underlying_symbol = str(item.get("underlying_symbol") or "").upper()
+        instrument_type = str(item.get("instrument_type") or "").upper()
+        if (
+            instrument_type == "FUT"
+            and (underlying_key == target_key or underlying_symbol == target_symbol)
+            and item.get("instrument_key")
+        ):
+            candidates.append(item)
+
     if not candidates:
-        raise ValueError("Current-month index futures contract was not found by Upstox instrument search.")
-    candidates.sort(key=lambda x: str(x.get("expiry", "")))
+        raise ValueError(
+            f"No current-month {index_name} futures contract returned by Upstox. "
+            "Check API access and the instrument-search response."
+        )
+
+    candidates.sort(key=lambda x: str(x.get("expiry") or ""))
     contract = candidates[0]
-    quote_data = _upstox_get("/v2/market-quote/quotes", token, {"instrument_key": contract["instrument_key"]})
+    quote_data = _upstox_get(
+        "/v2/market-quote/quotes",
+        token,
+        {"instrument_key": contract["instrument_key"]},
+    )
     if isinstance(quote_data, dict):
-        quote = next(iter(quote_data.values()), {})
+        quote = next(
+            (value for value in quote_data.values() if isinstance(value, dict)),
+            {},
+        )
     elif isinstance(quote_data, list):
-        quote = quote_data[0] if quote_data else {}
+        quote = next(
+            (value for value in quote_data if isinstance(value, dict)),
+            {},
+        )
     else:
         quote = {}
+
     if not quote:
-        raise ValueError("Upstox returned an empty futures quote.")
+        raise ValueError(
+            "Upstox returned no quote for the selected futures contract. "
+            "The contract may be unavailable or the quote API may have returned null."
+        )
+
     return {
-        "symbol": contract.get("trading_symbol", "Index Future"),
-        "expiry": contract.get("expiry", ""),
-        "instrument_key": contract.get("instrument_key", ""),
+        "symbol": contract.get("trading_symbol") or "Index Future",
+        "expiry": contract.get("expiry") or "",
+        "instrument_key": contract["instrument_key"],
         "price": pd.to_numeric(quote.get("last_price"), errors="coerce"),
         "oi": pd.to_numeric(quote.get("oi"), errors="coerce"),
         "volume": pd.to_numeric(quote.get("volume"), errors="coerce"),
     }
-
 
 def _fetch_intraday_3m(token, instrument_key):
     payload = _upstox_get(
