@@ -57,7 +57,7 @@ def performance_stats(result, capital):
     active_pnl = 0.0
     for _, row in result.iterrows():
         active_pnl += float(row["bar_pnl"])
-        if row["trade_event"] == "EXIT":
+        if str(row["trade_event"]).startswith("EXIT"):
             closed_trade_pnls.append(active_pnl)
             active_pnl = 0.0
     # Count a final open position as an unrealized trade in the report.
