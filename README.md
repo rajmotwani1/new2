@@ -1,0 +1,24 @@
+# India Smart Money Pro V2
+
+Streamlit research workspace for NIFTY 50 and BANKNIFTY with Live Market, Backtest & Replay, FII/DII History, and FII Options Intelligence.
+
+## Included
+- Upstox V3 REST quote snapshots (manual refresh; not continuous WebSocket streaming).
+- Upstox V3 historical candles.
+- OHLCV CSV upload and EMA/VWAP charting.
+- Long-only EMA crossover example backtest with P&L, drawdown, equity curve and CSV export.
+- NSE Participant-wise Open Interest CSV parser for FII, DII, PRO and CLIENT: Long Call, Short Call, Long Put, Short Put, net exposures, heuristic interpretation and comparison between uploaded reports.
+- NSE CSV/XLSX report inspection.
+
+## Run locally
+Python 3.10+:
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+## Deploy
+Use Streamlit Community Cloud with repository root as the app directory and `app.py` as the main file. Never commit Upstox access tokens. The app currently accepts a token in the Streamlit session UI.
+
+## Data limitations
+Participant positioning is aggregate category open interest, not participant identity at individual strikes and not necessarily fresh trades. The parser expects flattened CSV headers. Candle-derived delta is a proxy; true footprint/CVD requires trade-level data and aggressor classification. Historical depth replay and an actual India-wide liquidation feed are not included. Validate instrument keys, API entitlements, costs, fills and expiry handling before relying on backtest results.
