@@ -7,7 +7,7 @@ from src.upstox_client import UpstoxClient
 from src.analytics import add_indicators, make_chart, summarize_market
 from src.backtest import ema_backtest, performance_stats
 from src.data_utils import normalize_candles, load_csv
-from src.participant_options import parse_participant_report, build_position_table, classify_bias, fetch_nse_participant_oi_reports
+from src.participant_options import parse_participant_report, build_position_table, classify_bias, fetch_nse_participant_reports
 
 DEFAULT_KEYS = {"NIFTY 50":"NSE_INDEX|Nifty 50","BANKNIFTY":"NSE_INDEX|Nifty Bank"}
 
@@ -125,27 +125,29 @@ def fii_options_page():
     st.header("🧭 FII / DII / PRO / CLIENT Options Intelligence")
     st.caption("Participant-category aggregate positioning from NSE Participant-wise Open Interest reports; not individual strike-level identity.")
     st.markdown("[Download official NSE derivatives reports](https://www.nseindia.com/all-reports-derivatives)")
-    st.info("NSE OI reports show outstanding positions, not necessarily fresh trades. Auto-fetch downloads the latest available report and recent trading sessions.")
+    st.info("NSE participant reports cover Index Futures, Stock Futures, Index Options and Stock Options. Open Interest is outstanding positions; Trading Volume counts contracts traded during the session.")
 
     fetch_col, status_col = st.columns([1, 2])
     with fetch_col:
         fetch_clicked = st.button("⬇️ Fetch latest NSE reports", type="primary", key="fetch_nse_participant_oi")
     with status_col:
-        st.caption("Fetches up to 5 recent trading-day reports for comparison. Manual CSV upload remains available as backup.")
+        st.caption("Fetches recent OI and Trading Volume reports automatically. Manual CSV upload remains available as backup.")
 
     if fetch_clicked:
         with st.spinner("Connecting to NSE archives and checking recent trading days..."):
             try:
-                reports = fetch_nse_participant_oi_reports(limit=5, lookback_days=14)
+                reports = fetch_nse_participant_reports(limit=5, lookback_days=14)
                 auto_frames = []
                 for report in reports:
-                    parsed = parse_participant_report(report["raw"])
-                    parsed["source_file"] = f"NSE Auto · {report['report_date']}"
+                    parsed = parse_participant_report(report["raw"], report_type=report["report_type"])
+                    parsed["source_file"] = f"NSE Auto · {report['report_date']} · {report['report_type']}"
                     parsed["report_date"] = report["report_date"]
+                    parsed["report_type"] = report["report_type"]
                     auto_frames.append(parsed)
                 st.session_state["nse_auto_participant_reports"] = auto_frames
+                latest_dates = sorted({r["report_date"] for r in reports}, reverse=True)
                 st.session_state["nse_auto_participant_status"] = (
-                    f"Fetched {len(auto_frames)} report(s); latest date {reports[0]['report_date']}."
+                    f"Fetched {len(auto_frames)} report(s) across {len(latest_dates)} session(s); latest {latest_dates[0]}."
                 )
                 st.success(st.session_state["nse_auto_participant_status"])
             except Exception as e:
@@ -163,9 +165,10 @@ def fii_options_page():
     errors = []
     for f in uploads or []:
         try:
-            parsed = parse_participant_report(pd.read_csv(f))
+            parsed = parse_participant_report(pd.read_csv(f), report_type="oi")
             parsed["source_file"] = f"Manual · {f.name}"
             parsed["report_date"] = ""
+            parsed["report_type"] = "Open Interest"
             frames.append(parsed)
         except Exception as e:
             errors.append(f"{f.name}: {e}")
@@ -173,19 +176,23 @@ def fii_options_page():
         st.error(err)
 
     if not frames:
-        st.markdown("Shows Long Call, Short Call, Long Put, Short Put, net exposures and comparison across fetched or uploaded reports.")
+        st.markdown("Shows index/stock futures and index/stock options positioning, plus participant trading volumes where the NSE report is available.")
         st.info("Click 'Fetch latest NSE reports' to load data automatically, or upload a CSV manually.")
         return
 
     all_data = pd.concat(frames, ignore_index=True)
     names = list(dict.fromkeys(all_data.source_file.tolist()))
     st.success(f"Loaded {len(names)} report(s). Verify report dates before interpreting changes.")
+    report_types = sorted(all_data["report_type"].dropna().unique().tolist()) if "report_type" in all_data.columns else ["Open Interest"]
+    chosen_type = st.selectbox("Data type", report_types, index=0, key="participant_report_type")
+    type_data = all_data[all_data["report_type"] == chosen_type] if "report_type" in all_data.columns else all_data
+    names = list(dict.fromkeys(type_data.source_file.tolist()))
     selected = st.selectbox("Report to inspect", names, index=0)
-    table = build_position_table(all_data[all_data.source_file == selected])
-    st.subheader("Participant-wise index options positioning")
+    table = build_position_table(type_data[type_data.source_file == selected])
+    st.subheader(f"Participant-wise {chosen_type} — Futures & Options")
     st.dataframe(table, use_container_width=True, hide_index=True)
-    st.subheader("Net option exposure")
-    st.bar_chart(table.set_index("Participant")[["Net Call (Long − Short)", "Net Put (Long − Short)"]])
+    st.subheader("Net Futures & Options exposure")
+    st.bar_chart(table.set_index("Participant")[["Net Index Futures", "Net Stock Futures", "Net Index Calls", "Net Index Puts", "Net Stock Calls", "Net Stock Puts"]])
     st.subheader("Positioning interpretation")
     for _, row in table.iterrows():
         bias, note = classify_bias(row)
@@ -198,11 +205,11 @@ def fii_options_page():
         previous = st.selectbox("Previous report", previous_options, key="previous_report")
         cur = build_position_table(all_data[all_data.source_file == current]).set_index("Participant")
         prev = build_position_table(all_data[all_data.source_file == previous]).set_index("Participant")
-        numeric = ["Long Call", "Short Call", "Long Put", "Short Put", "Net Call (Long − Short)", "Net Put (Long − Short)"]
+        numeric = [c for c in cur.columns if c in prev.columns]
         delta = cur[numeric].subtract(prev[numeric], fill_value=0)
         delta.insert(0, "Participant", delta.index)
         st.dataframe(delta.reset_index(drop=True), use_container_width=True, hide_index=True)
-        st.caption("Current selected report minus previous selected report. NSE reports are EOD aggregate OI snapshots.")
+        st.caption("Current selected report minus previous selected report. OI is an EOD position snapshot; volume is contracts traded during the session.")
 
     st.download_button(
         "Download parsed positioning CSV",
@@ -210,7 +217,7 @@ def fii_options_page():
         "participant_options_positioning.csv",
         "text/csv"
     )
-    st.warning("Long/short option OI is aggregate participant-category open interest. A single leg may be a hedge or part of a spread; do not treat this alone as a trading signal.")
+    st.warning("Participant totals are aggregate contracts, not individual orders or strike-level identities. Volume counts contracts traded; OI counts outstanding contracts. Long/short legs can be hedges or multi-leg spreads, so do not treat a single number as a standalone trading signal.")
 
 def _fetch_nse_fii_dii_latest():
     """Fetch the latest NSE cash-market FII/FPI and DII snapshot (not full history)."""
