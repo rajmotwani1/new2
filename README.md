@@ -8,6 +8,7 @@ Streamlit research workspace for NIFTY 50 and BANKNIFTY with Live Market, Backte
 - OHLCV CSV upload and EMA/VWAP charting.
 - Long-only EMA crossover example backtest with P&L, drawdown, equity curve and CSV export.
 - NSE Participant-wise Open Interest CSV parser for FII, DII, PRO and CLIENT: Long Call, Short Call, Long Put, Short Put, net exposures, heuristic interpretation and comparison between uploaded reports.
+- Automatic NSE cash-market FII/FPI and DII flow dashboard. GitHub Actions archives the latest daily snapshot on weekdays at 8:00 PM IST; history builds from the first successful run. NSE's public endpoint exposes the latest session only, so it cannot backfill older dates.
 - NSE CSV/XLSX report inspection.
 
 ## Run locally
