@@ -1,32 +1,68 @@
 import pandas as pd
 
-def ema_backtest(df, fast, slow, capital, qty, cost_bps):
-    out = df.copy()
-    f = out["close"].ewm(span=fast, adjust=False).mean()
-    s = out["close"].ewm(span=slow, adjust=False).mean()
-    signal = (f > s).astype(int)
-    position = signal.shift(1).fillna(0)
+
+def ema_backtest(df, fast, slow, capital, qty, cost_bps, use_vwap=False, intraday_flat=True):
+    """Long-only EMA crossover backtest; optional VWAP filter and end-of-day flatten."""
+    if df is None or df.empty:
+        raise ValueError("No candles available for backtesting.")
+    if fast >= slow:
+        raise ValueError("Fast EMA must be smaller than Slow EMA.")
+    out = df.copy().sort_index()
+    fast_ema = out["close"].ewm(span=int(fast), adjust=False).mean()
+    slow_ema = out["close"].ewm(span=int(slow), adjust=False).mean()
+    signal = fast_ema > slow_ema
+    if use_vwap:
+        if "vwap" not in out.columns:
+            typical = (out["high"] + out["low"] + out["close"]) / 3
+            volume = out["volume"].fillna(0)
+            session = pd.Series(out.index.date, index=out.index)
+            out["vwap"] = (typical * volume).groupby(session).cumsum() / volume.groupby(session).cumsum().replace(0, float("nan"))
+        signal = signal & (out["close"] > out["vwap"])
+
+    # Use the previous completed candle's signal to avoid look-ahead bias.
+    position = signal.shift(1).fillna(False).astype(float)
+    if intraday_flat:
+        session_dates = pd.Series(out.index.date, index=out.index)
+        last_bar_each_day = session_dates.ne(session_dates.shift(-1))
+        position.loc[last_bar_each_day] = 0.0
+
+    out["ema_fast"] = fast_ema
+    out["ema_slow"] = slow_ema
+    out["signal"] = signal.astype(int)
     out["position"] = position
     changes = position.diff().fillna(position)
     out["trade_event"] = ""
     out.loc[changes > 0, "trade_event"] = "BUY"
     out.loc[changes < 0, "trade_event"] = "EXIT"
-    gross = out["close"].diff().fillna(0) * position * qty
-    costs = changes.abs() * out["close"] * qty * (cost_bps / 10000.0)
+    gross = out["close"].diff().fillna(0) * position * int(qty)
+    turnover = changes.abs() * out["close"] * int(qty)
+    costs = turnover * (float(cost_bps) / 10000.0)
     out["bar_pnl"] = gross - costs
-    out["equity"] = capital + out["bar_pnl"].cumsum()
+    out["equity"] = float(capital) + out["bar_pnl"].cumsum()
     return out
 
+
 def performance_stats(result, capital):
-    equity, pnl = result["equity"], result["bar_pnl"]
-    trades, active, wins = [], 0.0, 0
-    for _, row in result.iterrows():
-        active += float(row["bar_pnl"])
-        if row["trade_event"] == "EXIT":
-            trades.append(active); active = 0.0
+    if result is None or result.empty:
+        return {"net_pnl": 0.0, "return_pct": 0.0, "win_rate": 0.0, "max_drawdown": 0.0, "trades": 0}
+    equity = result["equity"].astype(float)
+    net = float(equity.iloc[-1] - float(capital))
     peak = equity.cummax()
-    dd = (equity / peak - 1.0) * 100
-    net = float(equity.iloc[-1] - capital)
-    return {"net_pnl":net, "return_pct":net/capital*100 if capital else 0,
-            "win_rate":sum(x>0 for x in trades)/len(trades)*100 if trades else 0,
-            "max_drawdown":float(dd.min()) if len(dd) else 0, "trades":len(trades)}
+    drawdown = (equity / peak.replace(0, float("nan")) - 1.0) * 100
+    closed_trade_pnls = []
+    active_pnl = 0.0
+    for _, row in result.iterrows():
+        active_pnl += float(row["bar_pnl"])
+        if row["trade_event"] == "EXIT":
+            closed_trade_pnls.append(active_pnl)
+            active_pnl = 0.0
+    # Count a final open position as an unrealized trade in the report.
+    if active_pnl != 0:
+        closed_trade_pnls.append(active_pnl)
+    return {
+        "net_pnl": net,
+        "return_pct": net / float(capital) * 100 if capital else 0.0,
+        "win_rate": sum(x > 0 for x in closed_trade_pnls) / len(closed_trade_pnls) * 100 if closed_trade_pnls else 0.0,
+        "max_drawdown": float(drawdown.min()) if len(drawdown) else 0.0,
+        "trades": len(closed_trade_pnls),
+    }
