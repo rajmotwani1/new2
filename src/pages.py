@@ -346,8 +346,6 @@ def _load_fii_dii_archive():
 def _load_chartmine_fii_dii_history():
     """Load the public daily history table; source figures are NSE provisional data compiled by ChartMine."""
     from io import StringIO
-    from urllib.parse import urlparse
-
     url = "https://chartmine.ai/fii-dii-data/"
     response = requests.get(
         url,
@@ -382,10 +380,10 @@ def _load_chartmine_fii_dii_history():
         fii_net = find_column(table.columns, ["fii", "net"])
         dii_net = find_column(table.columns, ["dii", "net"])
         if fii_net and dii_net:
-            fii_buy = find_column(table.columns, ["fii", "buy"])
-            fii_sell = find_column(table.columns, ["fii", "sell"])
-            dii_buy = find_column(table.columns, ["dii", "buy"])
-            dii_sell = find_column(table.columns, ["dii", "sell"])
+            fii_buy = next((c for c in table.columns if "fii" in norm(c) and ("buy" in norm(c) or "bought" in norm(c))), None)
+            fii_sell = next((c for c in table.columns if "fii" in norm(c) and ("sell" in norm(c) or "sold" in norm(c))), None)
+            dii_buy = next((c for c in table.columns if "dii" in norm(c) and ("buy" in norm(c) or "bought" in norm(c))), None)
+            dii_sell = next((c for c in table.columns if "dii" in norm(c) and ("sell" in norm(c) or "sold" in norm(c))), None)
             rows = []
             for _, row in table.iterrows():
                 parsed_date = pd.to_datetime(row[date_col], errors="coerce")
@@ -418,8 +416,8 @@ def _load_chartmine_fii_dii_history():
         )
         if category_col and net_col:
             rows = []
-            buy_col = next((c for c in table.columns if "buy" in norm(c)), None)
-            sell_col = next((c for c in table.columns if "sell" in norm(c)), None)
+            buy_col = next((c for c in table.columns if "buy" in norm(c) or "bought" in norm(c)), None)
+            sell_col = next((c for c in table.columns if "sell" in norm(c) or "sold" in norm(c)), None)
             for _, row in table.iterrows():
                 category = str(row[category_col]).upper()
                 if "FII" not in category and "FPI" not in category and "DII" not in category:
