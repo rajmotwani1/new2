@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import requests
 import plotly.graph_objects as go
 from datetime import date, timedelta
 from src.upstox_client import UpstoxClient
@@ -211,17 +212,157 @@ def fii_options_page():
     )
     st.warning("Long/short option OI is aggregate participant-category open interest. A single leg may be a hedge or part of a spread; do not treat this alone as a trading signal.")
 
+def _fetch_nse_fii_dii_latest():
+    """Fetch the latest NSE cash-market FII/FPI and DII snapshot (not full history)."""
+    session = requests.Session()
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.nseindia.com/reports/fii-dii",
+    })
+    session.get("https://www.nseindia.com/", timeout=18)
+    session.get("https://www.nseindia.com/reports/fii-dii", timeout=18)
+    response = session.get("https://www.nseindia.com/api/fiidiiTradeReact", timeout=22)
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, list) or not payload:
+        raise ValueError("NSE returned an empty or unexpected response.")
+    rows = []
+    for item in payload:
+        category = str(item.get("category", "")).strip()
+        if not category:
+            continue
+        raw_date = str(item.get("date", "")).strip()
+        parsed_date = pd.to_datetime(raw_date, format="%d-%b-%Y", errors="coerce")
+        if pd.isna(parsed_date):
+            parsed_date = pd.to_datetime(raw_date, errors="coerce")
+        rows.append({
+            "Date": parsed_date,
+            "Category": category,
+            "Buy (₹ Cr)": pd.to_numeric(str(item.get("buyValue", 0)).replace(",", ""), errors="coerce"),
+            "Sell (₹ Cr)": pd.to_numeric(str(item.get("sellValue", 0)).replace(",", ""), errors="coerce"),
+            "Net (₹ Cr)": pd.to_numeric(str(item.get("netValue", 0)).replace(",", ""), errors="coerce"),
+            "Source": "NSE live API",
+        })
+    frame = pd.DataFrame(rows).dropna(subset=["Date"])
+    if frame.empty:
+        raise ValueError("NSE response did not contain usable dated FII/DII rows.")
+    return frame
+
+
+def _load_fii_dii_archive():
+    url = "https://raw.githubusercontent.com/rajmotwani1/new2/main/data/fii_dii_history.csv"
+    response = requests.get(url, timeout=18, headers={"Cache-Control": "no-cache"})
+    if response.status_code == 404:
+        return pd.DataFrame()
+    response.raise_for_status()
+    from io import StringIO
+    raw = pd.read_csv(StringIO(response.text))
+    if raw.empty:
+        return pd.DataFrame()
+    frame = pd.DataFrame({
+        "Date": pd.to_datetime(raw.get("date"), errors="coerce"),
+        "Category": raw.get("category", "").astype(str),
+        "Buy (₹ Cr)": pd.to_numeric(raw.get("buy_value_cr"), errors="coerce"),
+        "Sell (₹ Cr)": pd.to_numeric(raw.get("sell_value_cr"), errors="coerce"),
+        "Net (₹ Cr)": pd.to_numeric(raw.get("net_value_cr"), errors="coerce"),
+        "Source": "NSE archived via GitHub Actions",
+    })
+    return frame.dropna(subset=["Date"])
+
+
 def institutional_page():
     st.header("🏦 FII / DII History")
-    st.caption("Upload official NSE participant-wise, FII derivatives or cash-market reports.")
-    st.markdown("[NSE Derivatives Reports](https://www.nseindia.com/all-reports-derivatives) · [NSE Reports](https://www.nseindia.com/all-reports)")
-    uploaded = st.file_uploader("Upload NSE CSV/XLSX report",type=["csv","xlsx"],key="institutional_upload")
-    if uploaded:
-        try:
-            df = pd.read_excel(uploaded) if uploaded.name.lower().endswith(".xlsx") else pd.read_csv(uploaded)
-            st.success(f"Loaded {len(df)} rows from {uploaded.name}")
-            st.dataframe(df,use_container_width=True,height=420)
-            st.download_button("Download source copy",df.to_csv(index=False).encode(),"institutional_source.csv","text/csv")
-        except Exception as e: st.error(f"Could not parse report: {e}")
+    st.caption("Automatic NSE cash-market FII/FPI and DII daily flows. Values are ₹ crore.")
+    st.markdown("[Official NSE FII/DII report](https://www.nseindia.com/reports/fii-dii) · [NSE reports archive](https://www.nseindia.com/all-reports)")
+
+    st.info("The NSE live endpoint provides the latest session only. GitHub Actions archives each daily snapshot from now onward; older dates cannot be backfilled from this endpoint.")
+
+    refresh_col, archive_col = st.columns([1, 2])
+    with refresh_col:
+        refresh_live = st.button("🔄 Fetch latest from NSE", type="primary", key="refresh_fii_dii")
+    with archive_col:
+        st.caption("Daily archive schedule: weekdays at 8:00 PM IST. You can also run it manually from GitHub Actions.")
+
+    if refresh_live:
+        with st.spinner("Fetching latest FII/DII snapshot from NSE..."):
+            try:
+                st.session_state["fii_dii_live_latest"] = _fetch_nse_fii_dii_latest()
+                st.success("Latest NSE snapshot fetched successfully.")
+            except Exception as e:
+                st.error(f"Could not fetch live NSE data: {e}")
+
+    archive = pd.DataFrame()
+    try:
+        archive = _load_fii_dii_archive()
+    except Exception as e:
+        st.warning(f"Could not load GitHub history archive yet: {e}")
+
+    frames = []
+    if not archive.empty:
+        frames.append(archive)
+    live = st.session_state.get("fii_dii_live_latest")
+    if isinstance(live, pd.DataFrame) and not live.empty:
+        frames.append(live)
+    history = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+    if not history.empty:
+        history["Category"] = history["Category"].astype(str).str.strip()
+        history["Group"] = history["Category"].apply(
+            lambda x: "FII / FPI" if ("FII" in x.upper() or "FPI" in x.upper()) else ("DII" if "DII" in x.upper() else x)
+        )
+        history = history[history["Group"].isin(["FII / FPI", "DII"])]
+        history = history.sort_values("Date").drop_duplicates(["Date", "Group"], keep="last")
+        latest_date = history["Date"].max()
+        latest = history[history["Date"] == latest_date]
+        st.caption(f"Latest available report date: {latest_date:%d %b %Y} · {history['Date'].nunique()} archived trading sessions")
+
+        fii = latest[latest["Group"] == "FII / FPI"]
+        dii = latest[latest["Group"] == "DII"]
+        metric_cols = st.columns(2)
+        if not fii.empty:
+            metric_cols[0].metric("FII / FPI Net (₹ Cr)", f"{fii['Net (₹ Cr)'].iloc[-1]:,.2f}")
+        else:
+            metric_cols[0].metric("FII / FPI Net (₹ Cr)", "—")
+        if not dii.empty:
+            metric_cols[1].metric("DII Net (₹ Cr)", f"{dii['Net (₹ Cr)'].iloc[-1]:,.2f}")
+        else:
+            metric_cols[1].metric("DII Net (₹ Cr)", "—")
+
+        period = st.selectbox("History range", ["Last 10 sessions", "Last 30 sessions", "Last 90 sessions", "All available"], index=1, key="fii_dii_period")
+        unique_dates = sorted(history["Date"].dropna().unique())
+        count = {"Last 10 sessions": 10, "Last 30 sessions": 30, "Last 90 sessions": 90}.get(period, len(unique_dates))
+        chosen_dates = unique_dates[-count:]
+        view = history[history["Date"].isin(chosen_dates)].copy()
+        pivot = view.pivot_table(index="Date", columns="Group", values="Net (₹ Cr)", aggfunc="last").sort_index()
+        st.subheader("Daily net institutional flows")
+        st.line_chart(pivot, use_container_width=True)
+        st.subheader("FII / DII daily data")
+        display = view.pivot_table(
+            index="Date", columns="Group",
+            values=["Buy (₹ Cr)", "Sell (₹ Cr)", "Net (₹ Cr)"], aggfunc="last"
+        ).sort_index(ascending=False)
+        display.columns = [f"{metric} — {group}" for metric, group in display.columns]
+        st.dataframe(display.reset_index(), use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download FII/DII history CSV",
+            view[["Date", "Group", "Buy (₹ Cr)", "Sell (₹ Cr)", "Net (₹ Cr)", "Source"]].to_csv(index=False).encode("utf-8"),
+            "fii_dii_history.csv",
+            "text/csv",
+        )
+        st.caption("NSE cash-market FII/FPI and DII data is provisional and may be revised. Net value is buy value minus sell value.")
     else:
-        st.info("Upload official NSE reports for inspection. This release preserves raw source data and does not invent live participant positioning.")
+        st.warning("No archived FII/DII history is available yet. Click 'Fetch latest from NSE' for the latest session; the daily GitHub archive will start building after its first successful scheduled run.")
+
+    st.divider()
+    with st.expander("Manual CSV/XLSX upload (backup)"):
+        uploaded = st.file_uploader("Upload NSE FII/DII report", type=["csv", "xlsx"], key="institutional_upload")
+        if uploaded:
+            try:
+                raw = pd.read_excel(uploaded) if uploaded.name.lower().endswith(".xlsx") else pd.read_csv(uploaded)
+                st.success(f"Loaded {len(raw)} rows from {uploaded.name}")
+                st.dataframe(raw, use_container_width=True, height=350)
+                st.download_button("Download source copy", raw.to_csv(index=False).encode(), "institutional_source.csv", "text/csv")
+            except Exception as e:
+                st.error(f"Could not parse report: {e}")
