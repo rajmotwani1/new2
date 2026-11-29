@@ -163,7 +163,8 @@ def _fetch_intraday_3m(token, instrument_key):
         return frame
     typical = (frame["high"] + frame["low"] + frame["close"]) / 3
     volume = frame["volume"].fillna(0)
-    frame["VWAP"] = (typical * volume).cumsum() / volume.cumsum().replace(0, pd.NA)
+    cumulative_volume = volume.cumsum()
+    frame["VWAP"] = (typical * volume).cumsum() / cumulative_volume.replace(0, float("nan"))
     frame["EMA 9"] = frame["close"].ewm(span=9, adjust=False).mean()
     frame["EMA 21"] = frame["close"].ewm(span=21, adjust=False).mean()
     return frame
