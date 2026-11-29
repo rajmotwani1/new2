@@ -49,3 +49,73 @@ def classify_bias(row):
     if call_net > 0 and put_net > 0: return "Two-sided / volatility exposure","Net long both calls and puts."
     if call_net < 0 and put_net < 0: return "Two-sided short option exposure","Net short both calls and puts; may be premium-selling structures."
     return "Mixed / near-neutral","Net exposures are mixed or close to zero. Compare daily changes and futures positions."
+
+
+def fetch_nse_participant_oi_reports(limit=5, lookback_days=14):
+    """Fetch the latest available NSE F&O participant-wise OI CSVs.
+
+    NSE archive filenames use DDMMYYYY and are published under the nsccl archive.
+    Returns newest-first dictionaries containing report_date, filename and raw DataFrame.
+    """
+    from datetime import date, timedelta
+    from io import BytesIO
+    import requests
+
+    session = requests.Session()
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+        "Accept": "text/csv,text/plain,*/*",
+        "Referer": "https://www.nseindia.com/",
+    }
+    session.headers.update(headers)
+    found = []
+    errors = []
+    today = date.today()
+
+    for offset in range(max(1, int(lookback_days))):
+        report_day = today - timedelta(days=offset)
+        if report_day.weekday() >= 5:
+            continue
+        filename = f"fao_participant_oi_{report_day.strftime('%d%m%Y')}.csv"
+        url = f"https://archives.nseindia.com/content/nsccl/{filename}"
+        try:
+            response = session.get(url, timeout=18)
+            if response.status_code != 200 or not response.content:
+                continue
+            content_type = response.headers.get("Content-Type", "").lower()
+            if "html" in content_type or response.content.lstrip().lower().startswith(b"<!doctype html"):
+                continue
+
+            raw = None
+            parse_error = None
+            for read_kwargs in ({}, {"header": 1}, {"header": 2}):
+                try:
+                    candidate = pd.read_csv(BytesIO(response.content), **read_kwargs)
+                    parse_participant_report(candidate)
+                    raw = candidate
+                    break
+                except Exception as exc:
+                    parse_error = exc
+            if raw is None:
+                errors.append(f"{filename}: {parse_error}")
+                continue
+
+            found.append({
+                "report_date": report_day.isoformat(),
+                "filename": filename,
+                "raw": raw,
+                "url": url,
+            })
+            if len(found) >= max(1, int(limit)):
+                break
+        except requests.RequestException as exc:
+            errors.append(f"{filename}: {exc}")
+
+    if not found:
+        detail = "; ".join(errors[-2:]) if errors else "No report file was found in the recent trading-day window."
+        raise RuntimeError(
+            "Could not download a readable NSE Participant-wise OI report. "
+            "NSE may be blocking automated requests or the archive may not be published yet. "
+            + detail
+        )
+    return found
