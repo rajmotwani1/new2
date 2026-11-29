@@ -258,11 +258,19 @@ def smart_money_page():
 
     st.caption(f"Selected expiry: {datetime.strptime(expiry_date, '%Y-%m-%d').strftime('%A, %d %B %Y')}")
     try:
-        with st.spinner(f"Fetching {index_name} option chain and 3-minute market data..."):
+        with st.spinner(f"Fetching {index_name} option chain..."):
             chain = _fetch_chain(token, instrument_key, expiry_date)
-            summary_spot = float(chain["Spot"].dropna().iloc[0]) if chain["Spot"].notna().any() else None
+        summary_spot = float(chain["Spot"].dropna().iloc[0]) if chain["Spot"].notna().any() else None
+        intraday = pd.DataFrame()
+        try:
             intraday = _fetch_intraday_3m(token, instrument_key)
+        except Exception as intraday_exc:
+            st.warning(f"3-minute candle/VWAP data unavailable: {intraday_exc}")
+        futures = None
+        try:
             futures = _fetch_futures_quote(token, index_name)
+        except Exception as futures_exc:
+            st.warning(f"Index futures data unavailable: {futures_exc}")
         now = datetime.now(IST)
         st.caption(f"Last API snapshot: {now:%d %b %Y, %I:%M:%S %p IST} · Auto refresh: {refresh_seconds}s")
         if summary_spot is not None:
