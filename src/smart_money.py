@@ -146,10 +146,11 @@ def _fetch_futures_quote(token, index_name):
 
 
 def _fetch_intraday_3m(token, instrument_key):
-    candles = _upstox_get(
+    payload = _upstox_get(
         f"/v3/historical-candle/intraday/{requests.utils.quote(instrument_key, safe='')}/minutes/3",
         token,
     )
+    candles = payload.get("candles", []) if isinstance(payload, dict) else payload
     if not candles:
         return pd.DataFrame()
     frame = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"][:len(candles[0])])
