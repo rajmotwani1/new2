@@ -86,60 +86,104 @@ def _get_history(instrument, interval, start, end):
 
 def backtest_page():
     st.header("🧪 Backtest & Historical Replay")
+    st.caption("NIFTY 50 / BANKNIFTY index-candle research · 3-minute default · EMA + optional VWAP filter")
     _auth_box()
-    source = st.radio("Historical data source",["Upstox Historical API","Upload OHLCV CSV"],horizontal=True)
+    source = st.radio("Historical data source", ["Upstox Historical API", "Upload OHLCV CSV"], horizontal=True, key="bt_source_mode")
+
     if source == "Upstox Historical API":
-        _, instrument = _instrument_picker("bt")
-        label = st.selectbox("Timeframe",["1 min","3 min","5 min","15 min","30 min","1 hour"],index=2)
-        interval = {"1 min":"1","3 min":"3","5 min":"5","15 min":"15","30 min":"30","1 hour":"60"}[label]
-        c1,c2 = st.columns(2)
-        start = c1.date_input("From",date.today()-timedelta(days=25))
-        end = c2.date_input("To",date.today()-timedelta(days=1))
-        if st.button("Load historical candles",type="primary"):
+        market = st.selectbox("Index", list(DEFAULT_KEYS), key="btmarket")
+        instrument = DEFAULT_KEYS[market]
+        label = st.selectbox("Timeframe", ["1 min", "3 min", "5 min", "15 min", "30 min", "1 hour"], index=1, key="bt_timeframe")
+        interval = {"1 min": "1", "3 min": "3", "5 min": "5", "15 min": "15", "30 min": "30", "1 hour": "60"}[label]
+        today = date.today()
+        default_end = today - timedelta(days=1)
+        while default_end.weekday() >= 5:
+            default_end -= timedelta(days=1)
+        max_days = 30 if interval in ("1", "3", "5", "15") else 90
+        default_start = default_end - timedelta(days=min(25, max_days - 1))
+        c1, c2 = st.columns(2)
+        start_date = c1.date_input("From date", default_start, key="bt_from_date")
+        end_date = c2.date_input("To date", default_end, max_value=today, key="bt_to_date")
+        st.caption("Upstox V3 intraday candles: minute intervals up to 15 minutes are limited to roughly one month per request. For longer ranges, use 30-minute / hourly candles or load separate smaller ranges.")
+        if st.button("Load historical candles", type="primary", key="bt_load_history"):
             try:
-                st.session_state["bt_df"] = normalize_candles(_get_history(instrument,interval,start.isoformat(),end.isoformat()))
-                st.session_state["bt_source"] = f"Upstox API · {instrument} · {label}"
-            except Exception as e: st.error(f"Historical request failed: {e}")
+                if start_date > end_date:
+                    raise ValueError("From date must be on or before To date.")
+                if (end_date - start_date).days >= max_days:
+                    raise ValueError(f"Selected range is too large for {label}. Keep it within {max_days} calendar days.")
+                raw_candles = _get_history(instrument, interval, start_date.isoformat(), end_date.isoformat())
+                loaded = normalize_candles(raw_candles)
+                if loaded.empty:
+                    raise ValueError("Upstox returned no candles for these dates. Try the previous trading day or a shorter range.")
+                st.session_state["bt_df"] = loaded
+                st.session_state["bt_source"] = f"Upstox API · {market} · {label} · {start_date} to {end_date}"
+                st.session_state["bt_loaded_range"] = (start_date, end_date)
+                st.success(f"Loaded {len(loaded):,} candles.")
+            except Exception as e:
+                st.error(f"Historical data could not be loaded: {e}")
+                st.info("Check that the Upstox token is valid, the index key is supported, and the selected dates fall within the API's history limit.")
     else:
-        uploaded = st.file_uploader("Upload OHLCV CSV",type=["csv"])
+        uploaded = st.file_uploader("Upload OHLCV CSV", type=["csv"], key="bt_csv_upload")
         if uploaded:
             try:
-                st.session_state["bt_df"] = load_csv(uploaded)
+                loaded = load_csv(uploaded)
+                if loaded.empty:
+                    raise ValueError("The uploaded file contains no usable OHLCV rows.")
+                st.session_state["bt_df"] = loaded
                 st.session_state["bt_source"] = f"Uploaded CSV · {uploaded.name}"
-            except Exception as e: st.error(f"Could not read CSV: {e}")
+                st.success(f"Loaded {len(loaded):,} candles from CSV.")
+            except Exception as e:
+                st.error(f"Could not read CSV: {e}")
+
     df = st.session_state.get("bt_df")
     if df is None or df.empty:
-        st.info("Load historical candles or upload a CSV to begin."); return
-    st.success(f"Loaded {len(df):,} candles · {st.session_state.get('bt_source','Historical data')}")
-    df = add_indicators(df)
-    stats = summarize_market(df)
-    c = st.columns(4)
-    c[0].metric("Candles",f"{len(df):,}")
-    c[1].metric("Latest close",f"{df.close.iloc[-1]:,.2f}")
-    c[2].metric("Period high",f"{stats['high']:,.2f}")
-    c[3].metric("Period low",f"{stats['low']:,.2f}")
-    st.plotly_chart(make_chart(df),use_container_width=True)
-    with st.expander("Strategy settings"):
-        fast = st.number_input("Fast EMA",2,100,9)
-        slow = st.number_input("Slow EMA",3,300,21)
-        capital = st.number_input("Initial capital (₹)",1000,100000000,100000,step=10000)
-        qty = st.number_input("Quantity",1,100000,1)
-        cost = st.number_input("Estimated costs (bps)",0.0,100.0,10.0)
-    result = ema_backtest(df,int(fast),int(slow),float(capital),int(qty),float(cost))
-    m = performance_stats(result,float(capital))
-    k = st.columns(5)
-    k[0].metric("Net P&L",f"₹{m['net_pnl']:,.0f}")
-    k[1].metric("Return",f"{m['return_pct']:.2f}%")
-    k[2].metric("Win rate",f"{m['win_rate']:.1f}%")
-    k[3].metric("Max drawdown",f"{m['max_drawdown']:.2f}%")
-    k[4].metric("Closed trades",str(m["trades"]))
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=result.index,y=result["equity"],name="Equity"))
-    fig.update_layout(height=300,title="Backtest equity curve")
-    st.plotly_chart(fig,use_container_width=True)
-    st.dataframe(result[result.trade_event != ""][["close","trade_event","position","equity"]].tail(300),use_container_width=True)
-    st.download_button("Download backtest CSV",result.to_csv().encode("utf-8"),"backtest_results.csv","text/csv")
-    st.warning("Candle-based research only; it does not reconstruct historical order-book depth, true footprint, participant identity or actual liquidations.")
+        st.info("Choose NIFTY / BANKNIFTY and a date range, then click Load historical candles. The FII/DII History page is daily cash-flow data and is not an intraday candle backtest source.")
+        return
+
+    st.success(f"Loaded {len(df):,} candles · {st.session_state.get('bt_source', 'Historical data')}")
+    st.caption(f"Data range: {df.index.min()} to {df.index.max()}")
+    with st.expander("Strategy settings", expanded=True):
+        c1, c2, c3 = st.columns(3)
+        fast = c1.number_input("Fast EMA", 2, 100, 9, key="bt_fast_ema")
+        slow = c2.number_input("Slow EMA", 3, 300, 21, key="bt_slow_ema")
+        capital = c3.number_input("Initial capital (₹)", 1000, 100000000, 100000, step=10000, key="bt_capital")
+        c4, c5 = st.columns(2)
+        qty = c4.number_input("Quantity (index units)", 1, 100000, 1, key="bt_qty")
+        cost = c5.number_input("Estimated costs (bps per turnover)", 0.0, 100.0, 10.0, key="bt_cost")
+        use_vwap = st.checkbox("Require close above session VWAP for BUY", value=True, key="bt_use_vwap")
+        flatten = st.checkbox("Exit at end of each trading day", value=True, key="bt_flatten_eod")
+    if fast >= slow:
+        st.error("Fast EMA must be smaller than Slow EMA.")
+        return
+
+    try:
+        df = add_indicators(df, int(fast), int(slow))
+        stats = summarize_market(df)
+        c = st.columns(4)
+        c[0].metric("Candles", f"{len(df):,}")
+        c[1].metric("Latest close", f"{df.close.iloc[-1]:,.2f}")
+        c[2].metric("Period high", f"{stats['high']:,.2f}")
+        c[3].metric("Period low", f"{stats['low']:,.2f}")
+        st.plotly_chart(make_chart(df), use_container_width=True)
+        result = ema_backtest(df, int(fast), int(slow), float(capital), int(qty), float(cost), use_vwap=use_vwap, intraday_flat=flatten)
+        metrics = performance_stats(result, float(capital))
+        k = st.columns(5)
+        k[0].metric("Net P&L", f"₹{metrics['net_pnl']:,.0f}")
+        k[1].metric("Return", f"{metrics['return_pct']:.2f}%")
+        k[2].metric("Win rate", f"{metrics['win_rate']:.1f}%")
+        k[3].metric("Max drawdown", f"{metrics['max_drawdown']:.2f}%")
+        k[4].metric("Trades", str(metrics["trades"]))
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=result.index, y=result["equity"], name="Equity"))
+        fig.update_layout(height=300, title="Backtest equity curve")
+        st.plotly_chart(fig, use_container_width=True)
+        st.subheader("Executed signals")
+        events = result[result.trade_event != ""][["close", "ema_fast", "ema_slow", "trade_event", "position", "bar_pnl", "equity"]]
+        st.dataframe(events.tail(300), use_container_width=True)
+        st.download_button("Download backtest CSV", result.to_csv().encode("utf-8"), "backtest_results.csv", "text/csv")
+        st.warning("This backtests the index itself using candle prices, not the historical premium of a specific weekly option. Option-buying P&L needs historical CE/PE contract candles, spreads, slippage and expiry-specific data. Results are research estimates, not guaranteed executable returns.")
+    except Exception as e:
+        st.error(f"Backtest calculation failed: {e}")
 
 def fii_options_page():
     st.header("🧭 FII / DII / PRO / CLIENT Options Intelligence")
