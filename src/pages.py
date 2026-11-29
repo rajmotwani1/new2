@@ -11,19 +11,39 @@ from src.participant_options import parse_participant_report, build_position_tab
 
 DEFAULT_KEYS = {"NIFTY 50":"NSE_INDEX|Nifty 50","BANKNIFTY":"NSE_INDEX|Nifty Bank"}
 
+def _configured_upstox_token():
+    """Read the Upstox token from Streamlit Secrets without displaying it."""
+    try:
+        token = st.secrets.get("UPSTOX_ACCESS_TOKEN", "")
+        if not token:
+            upstox_section = st.secrets.get("upstox", {})
+            if hasattr(upstox_section, "get"):
+                token = upstox_section.get("access_token", "")
+        return str(token).strip() if token else ""
+    except Exception:
+        return ""
+
 def _client():
-    token = st.session_state.get("access_token","").strip()
+    # Prefer Streamlit Secrets; use session input only as a local fallback.
+    token = _configured_upstox_token() or str(st.session_state.get("access_token", "")).strip()
     return UpstoxClient(token) if token else None
 
 def _auth_box():
-    with st.expander("🔐 Connect Upstox (token stays in this browser session)", expanded=not bool(st.session_state.get("access_token"))):
+    secret_token = _configured_upstox_token()
+    if secret_token:
+        st.success("Upstox connected using Streamlit Secrets. No need to enter the token again.")
+        return
+
+    with st.expander("🔐 Connect Upstox (fallback if Streamlit Secrets is not configured)", expanded=not bool(st.session_state.get("access_token"))):
+        st.caption("Recommended secret: UPSTOX_ACCESS_TOKEN in Streamlit Cloud → App settings → Secrets.")
         token = st.text_input("Upstox access token", type="password", key="token_input")
         if st.button("Connect token"):
             if token.strip():
                 st.session_state["access_token"] = token.strip()
-                st.success("Token stored in this Streamlit session, not project files.")
+                st.success("Token stored in this browser session only.")
                 st.rerun()
-            else: st.warning("Paste a valid access token.")
+            else:
+                st.warning("Paste a valid access token.")
 
 def _instrument_picker(prefix=""):
     market = st.selectbox("Market", list(DEFAULT_KEYS), key=f"{prefix}market")
