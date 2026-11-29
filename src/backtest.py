@@ -21,9 +21,11 @@ def ema_backtest(df, fast, slow, capital, qty, cost_bps, use_vwap=False, intrada
 
     # Use the previous completed candle's signal to avoid look-ahead bias.
     session_dates = pd.Series(out.index.date, index=out.index)
-    position = signal.groupby(session_dates).shift(1).fillna(False).astype(float)
+    held_position = signal.groupby(session_dates).shift(1).fillna(False).astype(float)
+    position = held_position.copy()
     if intraday_flat:
         last_bar_each_day = session_dates.ne(session_dates.shift(-1))
+        # Keep exposure for the final candle's price move, then record the EOD exit at its close.
         position.loc[last_bar_each_day] = 0.0
 
     out["ema_fast"] = fast_ema
@@ -34,7 +36,9 @@ def ema_backtest(df, fast, slow, capital, qty, cost_bps, use_vwap=False, intrada
     out["trade_event"] = ""
     out.loc[changes > 0, "trade_event"] = "BUY"
     out.loc[changes < 0, "trade_event"] = "EXIT"
-    gross = out["close"].diff().fillna(0) * position * int(qty)
+    if intraday_flat:
+        out.loc[last_bar_each_day & (held_position > 0), "trade_event"] = "EXIT (EOD)"
+    gross = out["close"].diff().fillna(0) * held_position * int(qty)
     turnover = changes.abs() * out["close"] * int(qty)
     costs = turnover * (float(cost_bps) / 10000.0)
     out["bar_pnl"] = gross - costs
