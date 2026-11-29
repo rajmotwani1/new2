@@ -415,7 +415,10 @@ def institutional_page():
             values=["Buy (₹ Cr)", "Sell (₹ Cr)", "Net (₹ Cr)"], aggfunc="last"
         ).sort_index(ascending=False)
         display.columns = [f"{metric} — {group}" for metric, group in display.columns]
-        st.dataframe(display.reset_index(), use_container_width=True, hide_index=True)
+        display_view = display.reset_index()
+        if "Date" in display_view.columns:
+            display_view["Date"] = pd.to_datetime(display_view["Date"], errors="coerce").dt.strftime("%d-%b-%Y")
+        st.dataframe(display_view, use_container_width=True, hide_index=True)
         st.download_button(
             "Download FII/DII history CSV",
             view[["Date", "Group", "Buy (₹ Cr)", "Sell (₹ Cr)", "Net (₹ Cr)", "Source"]].to_csv(index=False).encode("utf-8"),
