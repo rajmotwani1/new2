@@ -20,9 +20,9 @@ def ema_backtest(df, fast, slow, capital, qty, cost_bps, use_vwap=False, intrada
         signal = signal & (out["close"] > out["vwap"])
 
     # Use the previous completed candle's signal to avoid look-ahead bias.
-    position = signal.shift(1).fillna(False).astype(float)
+    session_dates = pd.Series(out.index.date, index=out.index)
+    position = signal.groupby(session_dates).shift(1).fillna(False).astype(float)
     if intraday_flat:
-        session_dates = pd.Series(out.index.date, index=out.index)
         last_bar_each_day = session_dates.ne(session_dates.shift(-1))
         position.loc[last_bar_each_day] = 0.0
 
