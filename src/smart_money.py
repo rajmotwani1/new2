@@ -349,36 +349,58 @@ def smart_money_page():
             st.info("No current-session 3-minute candles returned. Option-chain and participant sections remain available.")
 
         st.subheader("Live index futures confirmation")
-        try:
-            future_key = futures["instrument_key"]
-            prev_future = st.session_state.get(f"smart_future_{index_name}")
-            fut_price = float(futures["price"]) if pd.notna(futures["price"]) else None
-            fut_oi = float(futures["oi"]) if pd.notna(futures["oi"]) else None
-            price_change = fut_price - prev_future["price"] if prev_future and fut_price is not None and prev_future.get("price") is not None else None
-            oi_change = fut_oi - prev_future["oi"] if prev_future and fut_oi is not None and prev_future.get("oi") is not None else None
-            if fut_price is not None and fut_oi is not None:
-                st.session_state[f"smart_future_{index_name}"] = {"price": fut_price, "oi": fut_oi}
-            if price_change is not None and oi_change is not None:
-                if price_change > 0 and oi_change > 0:
-                    fut_bias = "Long buildup"
-                elif price_change < 0 and oi_change > 0:
-                    fut_bias = "Short buildup"
-                elif price_change > 0 and oi_change < 0:
-                    fut_bias = "Short covering"
-                elif price_change < 0 and oi_change < 0:
-                    fut_bias = "Long unwinding"
-                else:
-                    fut_bias = "Mixed / unchanged"
-            else:
-                fut_bias = "Collecting first comparison"
-            cols = st.columns(4)
-            cols[0].metric("Current futures", _fmt(fut_price, 2), futures["symbol"])
-            cols[1].metric("Futures OI", _fmt(fut_oi), f"{oi_change:+,.0f} since refresh" if oi_change is not None else None)
-            cols[2].metric("Futures price change", _fmt(price_change, 2), futures["expiry"])
-            cols[3].metric("Futures buildup", fut_bias)
-        except Exception as fut_exc:
+        if not isinstance(futures, dict):
             fut_bias = "Unavailable"
-            st.warning(f"Futures confirmation unavailable: {fut_exc}")
+            st.info(
+                "Futures snapshot is unavailable for this refresh. "
+                "The option-chain analysis continues independently; check the detailed "
+                "'Index futures data unavailable' message above."
+            )
+        else:
+            try:
+                prev_future = st.session_state.get(f"smart_future_{index_name}")
+                fut_price = float(futures["price"]) if pd.notna(futures.get("price")) else None
+                fut_oi = float(futures["oi"]) if pd.notna(futures.get("oi")) else None
+                price_change = (
+                    fut_price - prev_future["price"]
+                    if prev_future and fut_price is not None and prev_future.get("price") is not None
+                    else None
+                )
+                oi_change = (
+                    fut_oi - prev_future["oi"]
+                    if prev_future and fut_oi is not None and prev_future.get("oi") is not None
+                    else None
+                )
+                if fut_price is not None and fut_oi is not None:
+                    st.session_state[f"smart_future_{index_name}"] = {
+                        "price": fut_price,
+                        "oi": fut_oi,
+                    }
+                if price_change is not None and oi_change is not None:
+                    if price_change > 0 and oi_change > 0:
+                        fut_bias = "Long buildup"
+                    elif price_change < 0 and oi_change > 0:
+                        fut_bias = "Short buildup"
+                    elif price_change > 0 and oi_change < 0:
+                        fut_bias = "Short covering"
+                    elif price_change < 0 and oi_change < 0:
+                        fut_bias = "Long unwinding"
+                    else:
+                        fut_bias = "Mixed / unchanged"
+                else:
+                    fut_bias = "Collecting first comparison"
+                cols = st.columns(4)
+                cols[0].metric("Current futures", _fmt(fut_price, 2), futures.get("symbol", "Index Future"))
+                cols[1].metric(
+                    "Futures OI",
+                    _fmt(fut_oi),
+                    f"{oi_change:+,.0f} since refresh" if oi_change is not None else None,
+                )
+                cols[2].metric("Futures price change", _fmt(price_change, 2), futures.get("expiry", ""))
+                cols[3].metric("Futures buildup", fut_bias)
+            except Exception as fut_exc:
+                fut_bias = "Unavailable"
+                st.warning(f"Futures confirmation could not be calculated: {fut_exc}")
 
         st.subheader("Option-chain positioning")
         call_oi = float(chain["CE OI"].fillna(0).sum())
